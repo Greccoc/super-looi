@@ -20,10 +20,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ios-unsigned-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   ios-unsigned:
     # Standard (free for public repos) macOS runners only. macOS arm64 jobs
@@ -111,7 +107,8 @@ jobs:
       - name: Homebrew prerequisites (iSH Linux guest)
         run: |
           brew install meson ninja llvm lld libarchive pkgconf
-          ls -la /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/libarchive/lib/libarchive.dylib
+          B="$(brew --prefix)"
+          ls -la "$B/opt/llvm/bin/clang" "$B/opt/lld/bin/ld.lld" "$B/opt/libarchive/lib/libarchive.dylib"
 
       - name: Intel host shims (Homebrew prefix, iSH host-tool config)
         if: runner.arch == 'X64'
@@ -121,6 +118,7 @@ jobs:
           sudo mkdir -p /opt/homebrew/opt
           for f in llvm lld libarchive; do sudo ln -sfn "$BREW/opt/$f" "/opt/homebrew/opt/$f"; done
           ls -la /opt/homebrew/opt/
+          ls -la /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/libarchive/lib/libarchive.dylib
           # The iOS libraries are cross-built for aarch64 either way. Only the
           # native host tool `fakefsify` is configured for this x86_64 host;
           # meson's setup lists gadgets-<host cpu> sources that are never
