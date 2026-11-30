@@ -178,7 +178,9 @@ jobs:
           # does for the simulator slices. The script keeps existing files.
           node scripts/prepare-sherpa-kws.mjs ios
           for f in "$HOME"/.cache/super-looi/sherpa-onnx/*/ios/derived/arm64-device/*.a; do
-            if lipo -info "$f" | grep -q "fat file"; then
+            # Universal (fat) Mach-O magic is cafebabe; ar archives start "!<arch>".
+            magic=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')
+            if [ "$magic" = "cafebabe" ]; then
               xcrun lipo -thin arm64 "$f" -output "$f.thin"
               mv "$f.thin" "$f"
             fi
