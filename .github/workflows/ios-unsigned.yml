@@ -11,6 +11,11 @@ name: iOS unsigned build
 
 on:
   workflow_dispatch:
+  # workflow_dispatch only works once the file is on the default branch;
+  # until then, pushes to this branch start the build.
+  push:
+    branches: [ci/ios-unsigned]
+    paths: ['.github/workflows/ios-unsigned.yml']
 
 permissions:
   contents: read
