@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-26, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     name: ios-unsigned (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
@@ -167,6 +167,24 @@ jobs:
 
       - name: Build compat probe bundle
         run: pnpm --filter @super-looi/nsh run build:probe
+
+      - name: Prepare sherpa-onnx archives (thin fat device slices)
+        working-directory: apps/nsh
+        run: |
+          # prepare-sherpa-kws.mjs copies the xcframework's ios-arm64 binaries
+          # as-is, but onnxruntime's device slice is a universal (fat) Mach-O
+          # with one arm64 member; rustc rejects it ("Unsupported archive
+          # identifier"). Thin it to a plain ar archive, as the script already
+          # does for the simulator slices. The script keeps existing files.
+          node scripts/prepare-sherpa-kws.mjs ios
+          for f in "$HOME"/.cache/super-looi/sherpa-onnx/*/ios/derived/arm64-device/*.a; do
+            if lipo -info "$f" | grep -q "fat file"; then
+              xcrun lipo -thin arm64 "$f" -output "$f.thin"
+              mv "$f.thin" "$f"
+            fi
+            lipo -info "$f"
+            head -c 8 "$f" | od -c | head -1
+          done
 
       - name: Package unsigned iOS app (arm64, iphoneos)
         working-directory: apps/nsh
