@@ -26,9 +26,10 @@ concurrency:
 
 jobs:
   ios-unsigned:
-    # Standard (free for public repos) Apple Silicon runner: Xcode 26.x,
-    # Rust stable, Node 24, Homebrew.
-    runs-on: macos-26
+    # Standard (free for public repos) Apple Silicon runner. macos-26 arm64
+    # had no capacity (job never acquired); macos-15 arm64 ships Xcode 26.3,
+    # the version upstream verified with (iOS 26.3).
+    runs-on: macos-15
     timeout-minutes: 330
     env:
       HUSKY: "0"
@@ -51,6 +52,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+
+      - name: Select Xcode 26.3
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+
+      - name: Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
 
       - name: Runner facts
         run: |
@@ -77,9 +86,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ios-tools-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-tools-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ios-tools-v1-
+            ios-tools-v2-
 
       - name: Restore build caches (Rust targets)
         uses: actions/cache/restore@v6
@@ -89,9 +98,9 @@ jobs:
             apps/nsh/.nsh
             ~/.cache/super-looi/nsh/*/target
             !~/.cache/super-looi/nsh/*/target/debug
-          key: ios-targets-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-targets-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ios-targets-v1-
+            ios-targets-v2-
 
       - name: Homebrew prerequisites (iSH Linux guest)
         run: |
@@ -200,7 +209,7 @@ jobs:
             apps/nsh/.nsh
             ~/.cache/super-looi/nsh/*/target
             !~/.cache/super-looi/nsh/*/target/debug
-          key: ios-targets-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-targets-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Keep only the NSH CLI binary in its checkout target
         if: always()
@@ -226,4 +235,4 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ios-tools-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-tools-v2-${{ github.run_id }}-${{ github.run_attempt }}
