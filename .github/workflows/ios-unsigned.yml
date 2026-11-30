@@ -1,0 +1,224 @@
+# Unsigned iOS device build (arm64, iphoneos) for sideloading tests.
+#
+# Produces `super-looi-unsigned.ipa` (Payload/Super LOOI.app, no code
+# signature, no embedded provisioning profile). A sideloading tool such as
+# Sideloadly re-signs it with the installer's own Apple ID at install time.
+#
+# Uses the project's documented unsigned packaging path:
+#   scripts/nsh.ts package --target ios --out <dir>
+# (see docs/nsh-linux-shell.md). No secrets, no signing identity, no .env.
+name: iOS unsigned build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-unsigned:
+    # Standard (free for public repos) Apple Silicon runner: Xcode 26.x,
+    # Rust stable, Node 24, Homebrew.
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      HUSKY: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      # Kache is the project's local compiler cache; it has no remote store
+      # configured in CI, so compile directly (an empty wrapper overrides
+      # .cargo/config.toml). Host C/C++ also bypasses it.
+      RUSTC_WRAPPER: ""
+      CARGO_BUILD_RUSTC_WRAPPER: ""
+      HOST_CC: cc
+      HOST_CXX: c++
+      OUT_DIR_REL: .nsh/ci-ios
+      APP_NAME: Super LOOI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Runner facts
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          rustc -V; cargo -V; rustup -V
+          node -v
+          sysctl -n hw.ncpu hw.memsize
+          df -h / "$HOME"
+
+      - name: Free disk space (Android SDK is not needed)
+        run: |
+          rm -rf "$HOME/Library/Android/sdk" || true
+          df -h /
+
+      - name: Restore build caches (tools)
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/super-looi
+            ~/Library/Caches/super-looi-linux
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ios-tools-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ios-tools-v1-
+
+      - name: Restore build caches (Rust targets)
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            apps/nsh/target
+            apps/nsh/.nsh
+            ~/.cache/super-looi/nsh/*/target
+            !~/.cache/super-looi/nsh/*/target/debug
+          key: ios-targets-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ios-targets-v1-
+
+      - name: Homebrew prerequisites (iSH Linux guest)
+        run: |
+          brew install meson ninja llvm lld libarchive pkgconf
+          ls -la /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/libarchive/lib/libarchive.dylib
+
+      - name: Kache (fallback only; wrapper is disabled above)
+        run: |
+          mkdir -p "$HOME/.local/kache"
+          cd "$HOME/.local/kache"
+          curl -fLsS -o kache.tgz https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/kache-aarch64-apple-darwin.tar.gz
+          echo "547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7  kache.tgz" | shasum -a 256 -c -
+          tar -xzf kache.tgz kache kache-engine
+          rm -f kache.tgz
+          echo "$HOME/.local/kache" >> "$GITHUB_PATH"
+
+      - name: Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustup target list --installed
+
+      - name: pnpm 9.15.9
+        run: |
+          npm install -g pnpm@9.15.9
+          pnpm -v
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm --filter "./packages/**" run build
+
+      - name: Build compat probe bundle
+        run: pnpm --filter @super-looi/nsh run build:probe
+
+      - name: Package unsigned iOS app (arm64, iphoneos)
+        working-directory: apps/nsh
+        run: |
+          node --import tsx scripts/nsh.ts package --target ios --out "$OUT_DIR_REL"
+          ls -la "$OUT_DIR_REL"
+
+      - name: Add Bluetooth usage description
+        working-directory: apps/nsh
+        run: |
+          # The app drives the LOOI dock through CoreBluetooth (src/ble/ios.rs)
+          # but the upstream Info.plist has no Bluetooth usage description;
+          # iOS terminates apps that touch CoreBluetooth without one.
+          APP="$OUT_DIR_REL/$APP_NAME.app"
+          plutil -replace NSBluetoothAlwaysUsageDescription -string "LOOI usa o Bluetooth para conectar e controlar a base do robô (girar, inclinar a cabeça e luz)." "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+
+      - name: Make IPA (Payload/<App>.app, unsigned)
+        working-directory: apps/nsh
+        run: |
+          APP="$OUT_DIR_REL/$APP_NAME.app"
+          STAGE="$RUNNER_TEMP/ipa"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/Payload"
+          ditto "$APP" "$STAGE/Payload/$APP_NAME.app"
+          # No signature and no profile in the unsigned artifact.
+          rm -rf "$STAGE/Payload/$APP_NAME.app/_CodeSignature" "$STAGE/Payload/$APP_NAME.app/embedded.mobileprovision"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/super-looi-unsigned.ipa" Payload)
+          ls -la "$GITHUB_WORKSPACE/super-looi-unsigned.ipa"
+
+      - name: Inspect app
+        working-directory: apps/nsh
+        run: |
+          APP="$OUT_DIR_REL/$APP_NAME.app"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          {
+            echo '## Super-LOOI unsigned iOS build'
+            echo '```'
+            file "$APP/$EXE"
+            lipo -info "$APP/$EXE"
+            otool -l "$APP/$EXE" | grep -A4 -E 'LC_BUILD_VERSION' | head -8
+            du -sh "$APP" "$GITHUB_WORKSPACE/super-looi-unsigned.ipa"
+            echo
+            plutil -p "$APP/Info.plist"
+            echo
+            echo "codesign:"; codesign -dv "$APP" 2>&1 || true
+            echo
+            unzip -l "$GITHUB_WORKSPACE/super-looi-unsigned.ipa" | tail -3
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: super-looi-unsigned-ipa
+          path: super-looi-unsigned.ipa
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Cache sizes
+        if: always()
+        run: |
+          du -sh ~/.cache/super-looi/* ~/Library/Caches/super-looi-linux ~/.cargo/registry ~/.cargo/git apps/nsh/target apps/nsh/.nsh 2>/dev/null || true
+          du -sh ~/.cache/super-looi/nsh/*/target/* 2>/dev/null || true
+          df -h /
+
+      - name: Save build caches (Rust targets)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            apps/nsh/target
+            apps/nsh/.nsh
+            ~/.cache/super-looi/nsh/*/target
+            !~/.cache/super-looi/nsh/*/target/debug
+          key: ios-targets-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep only the NSH CLI binary in its checkout target
+        if: always()
+        run: |
+          for checkout in "$HOME"/.cache/super-looi/nsh/*/; do
+            [ -d "$checkout/target" ] || continue
+            if [ -x "$checkout/target/debug/nsh" ]; then
+              mv "$checkout/target/debug/nsh" "$RUNNER_TEMP/nsh-cli-bin"
+              rm -rf "$checkout/target"
+              mkdir -p "$checkout/target/debug"
+              mv "$RUNNER_TEMP/nsh-cli-bin" "$checkout/target/debug/nsh"
+            fi
+          done
+          du -sh ~/.cache/super-looi 2>/dev/null || true
+
+      - name: Save build caches (tools)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/super-looi
+            ~/Library/Caches/super-looi-linux
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ios-tools-v1-${{ github.run_id }}-${{ github.run_attempt }}
