@@ -26,11 +26,17 @@ concurrency:
 
 jobs:
   ios-unsigned:
-    # Standard (free for public repos) Apple Silicon runner. macos-26 arm64
-    # had no capacity (job never acquired); macos-15 arm64 ships Xcode 26.3,
-    # the version upstream verified with (iOS 26.3).
-    runs-on: macos-15
-    timeout-minutes: 330
+    # Standard (free for public repos) macOS runners only. macOS arm64 jobs
+    # were not acquired twice for capacity, so the same build races on three
+    # standard labels; any one that gets a runner produces the IPA. All ship
+    # Xcode 26.3, the version upstream verified with (iOS 26.3).
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, macos-15-intel]
+    name: ios-unsigned (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
     env:
       HUSKY: "0"
       CARGO_TERM_COLOR: always
@@ -86,9 +92,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ios-tools-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-tools-v2-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ios-tools-v2-
+            ios-tools-v2-${{ matrix.runner }}-
 
       - name: Restore build caches (Rust targets)
         uses: actions/cache/restore@v6
@@ -98,21 +104,49 @@ jobs:
             apps/nsh/.nsh
             ~/.cache/super-looi/nsh/*/target
             !~/.cache/super-looi/nsh/*/target/debug
-          key: ios-targets-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-targets-v2-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ios-targets-v2-
+            ios-targets-v2-${{ matrix.runner }}-
 
       - name: Homebrew prerequisites (iSH Linux guest)
         run: |
           brew install meson ninja llvm lld libarchive pkgconf
           ls -la /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/libarchive/lib/libarchive.dylib
 
+      - name: Intel host shims (Homebrew prefix, iSH host-tool config)
+        if: runner.arch == 'X64'
+        run: |
+          # prepare-linux-shell.mjs hardcodes Apple Silicon Homebrew paths.
+          BREW="$(brew --prefix)"
+          sudo mkdir -p /opt/homebrew/opt
+          for f in llvm lld libarchive; do sudo ln -sfn "$BREW/opt/$f" "/opt/homebrew/opt/$f"; done
+          ls -la /opt/homebrew/opt/
+          # The iOS libraries are cross-built for aarch64 either way. Only the
+          # native host tool `fakefsify` is configured for this x86_64 host;
+          # meson's setup lists gadgets-<host cpu> sources that are never
+          # compiled for that tool, so alias them to the aarch64 ones.
+          CACHE="$HOME/Library/Caches/super-looi-linux"
+          OM=$(jq -r .openminis apps/nsh/native/linux/sources.lock.json)
+          mkdir -p "$CACHE"
+          if [ ! -d "$CACHE/openminis/.git" ]; then
+            git clone --no-checkout https://github.com/OpenMinis/OpenMinis.git "$CACHE/openminis"
+            git -C "$CACHE/openminis" checkout --detach "$OM"
+          fi
+          git -C "$CACHE/openminis" submodule update --init deps/ish
+          ln -sfn gadgets-aarch64 "$CACHE/openminis/deps/ish/asbestos/guest-arm64/gadgets-x86_64"
+          ls -la "$CACHE/openminis/deps/ish/asbestos/guest-arm64/"
+
       - name: Kache (fallback only; wrapper is disabled above)
         run: |
           mkdir -p "$HOME/.local/kache"
           cd "$HOME/.local/kache"
-          curl -fLsS -o kache.tgz https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/kache-aarch64-apple-darwin.tar.gz
-          echo "547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7  kache.tgz" | shasum -a 256 -c -
+          if [ "$(uname -m)" = arm64 ]; then
+            K=aarch64; SUM=547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
+          else
+            K=x86_64; SUM=4e729f8836e669e33d60fcfaf4bd7db4806fe4a9feccb7bdaca47238445d70a3
+          fi
+          curl -fLsS -o kache.tgz "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/kache-$K-apple-darwin.tar.gz"
+          echo "$SUM  kache.tgz" | shasum -a 256 -c -
           tar -xzf kache.tgz kache kache-engine
           rm -f kache.tgz
           echo "$HOME/.local/kache" >> "$GITHUB_PATH"
@@ -188,7 +222,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v7
         with:
-          name: super-looi-unsigned-ipa
+          name: super-looi-unsigned-ipa-${{ matrix.runner }}
           path: super-looi-unsigned.ipa
           retention-days: 7
           if-no-files-found: error
@@ -209,7 +243,7 @@ jobs:
             apps/nsh/.nsh
             ~/.cache/super-looi/nsh/*/target
             !~/.cache/super-looi/nsh/*/target/debug
-          key: ios-targets-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-targets-v2-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Keep only the NSH CLI binary in its checkout target
         if: always()
@@ -235,4 +269,4 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ios-tools-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ios-tools-v2-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
